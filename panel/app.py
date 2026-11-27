@@ -884,6 +884,8 @@ def cli():
     se.add_argument("endpoint")
     sub.add_parser("render", help="записать серверный конфиг из state.json")
     sub.add_parser("apply", help="применить конфиг к работающему туннелю без перезапуска")
+    sub.add_parser("small-junk", help="мелкий мусор и I1 под DNS (для мобильных сетей) на всех "
+                                      "серверах; прежние конфиги клиентов продолжают работать")
     sub.add_parser("disable-2fa", help="отключить двухфакторный вход (если потерян телефон и коды)")
     a = p.parse_args()
     with awg._lock:
@@ -921,6 +923,14 @@ def _run_cli(a):
         awg.write_conf(awg.load())
     elif a.cmd == "apply":
         awg.apply(awg.load())
+    elif a.cmd == "small-junk":
+        state = awg.load()
+        for s in [state["server"], *state.get("nodes", [])]:
+            awg.small_junk(s["obfs"], s["proto"])
+            print(f"{s.get('name') or 'Основной'}: Jc={s['obfs']['Jc']} Jmin={s['obfs']['Jmin']} "
+                  f"Jmax={s['obfs']['Jmax']}" + (", I1 под DNS" if s["proto"] >= 2 else ""))
+        awg.save(state)
+        awg.apply(state)
     elif a.cmd == "disable-2fa":
         cfg = load_panel()
         for k in ("totp_enabled", "totp_secret", "totp_last", "totp_recovery"):

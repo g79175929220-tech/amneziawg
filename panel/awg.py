@@ -58,6 +58,25 @@ PARAMS_V3 = PARAMS_V2 + ["HeaderProtectionKey", "ContentPaddingAddition",
                          "RandomTrailers", "DisableCookies"]
 # Параметры только для сервера — в клиентский конфиг не попадают.
 SERVER_ONLY = {"DisableCookies"}
+# Только для клиента: сигнатурные пакеты I1-I5 шлёт тот, кто начинает рукопожатие.
+# В конфиге сервера их не пишем — так же делает AmneziaVPN.
+CLIENT_ONLY = {"I1", "I2", "I3", "I4", "I5"}
+
+# Первый пакет перед рукопожатием — под видом ответа DNS (как в AmneziaVPN 2.0).
+# С ним и мелким «мусором» (Jmin/Jmax 10–60 байт) AmneziaWG проходит мобильный интернет МТС,
+# где большой мусор (до 1000 байт) и пустой I1 глушатся (проверено 27.11.2026).
+DNS_I1 = ("<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001"
+          "c00c000100010000105a00044d583737>")
+
+
+def small_junk(p, proto):
+    """Мелкий мусор и I1 в параметрах обфускации p. Эти параметры клиентские: сервер их
+    не проверяет, менять можно без перевыдачи конфигов остальным."""
+    jmin = _rand(10, 20)
+    p.update({"Jc": _rand(4, 8), "Jmin": jmin, "Jmax": _rand(jmin + 20, 60)})
+    if proto >= 2:
+        p["I1"] = DNS_I1
+    return p
 
 
 def params_for(proto):
@@ -93,8 +112,7 @@ def _rand(lo, hi):
 
 
 def gen_obfuscation(proto):
-    jmin = _rand(40, 80)
-    p = {"Jc": _rand(4, 10), "Jmin": jmin, "Jmax": _rand(jmin + 200, 1000)}
+    p = {}
     # S1 + 56 не должно равняться S2, иначе пакеты init и response будут одного размера.
     # Для защиты заголовков в 3.x все S1-S4 должны быть не меньше 12.
     while True:
@@ -125,7 +143,7 @@ def gen_obfuscation(proto):
             hs.add(_rand(5, 2**31 - 1))
         for i, h in enumerate(sorted(hs)):
             p[f"H{i + 1}"] = h
-    return p
+    return small_junk(p, proto)
 
 
 def load():
@@ -205,7 +223,7 @@ def server_name(state, nid):
 def obfs_lines(srv, client=False):
     out = []
     for k in params_for(srv["proto"]):
-        if client and k in SERVER_ONLY:
+        if (client and k in SERVER_ONLY) or (not client and k in CLIENT_ONLY):
             continue
         v = srv["obfs"].get(k)
         if v is None or v == "":
