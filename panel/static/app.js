@@ -12,6 +12,7 @@ let clients = [];
 let cascade = null;          // адрес входного сервера каскада, если настроен
 let servers = [];            // [{id, name, endpoint, cascade, up}] — этот и дополнительные
 let xrayAddr = null;         // адрес в ссылках XRay, если XRay включён
+let mailOn = false;          // почта для писем клиентам настроена
 let serverFilter = "";
 try { serverFilter = localStorage.getItem("server") || ""; } catch {}
 const srvOf = (c) => servers.find((s) => s.id === c.node) || servers[0] || {};
@@ -110,6 +111,7 @@ const ICONS = {
   limits: "M3 17v2h6v-2zm0-12v2h10V5zm10 16v-2h8v-2h-8v-2h-2v6zM7 9v2H3v2h4v2h2V9zm14 4v-2H11v2zm-6-4h2V7h4V5h-4V3h-2z",
   link: "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4a5 5 0 0 0 0-10z",
   trash: "M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z",
+  mail: "M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5z",
 };
 
 // ---------------------------------------------------------------- график
@@ -219,6 +221,7 @@ function buildRow(c) {
     mk("qr", "QR-код", () => openQR(c.id)),
     mk("download", "Скачать .vpn (AmneziaVPN)", () => (location.href = `/clients/${c.id}/download`)),
     mk("link", "Одноразовая ссылка", () => openShare(c.id)),
+    mk("mail", "Письмо: новый конфиг или напоминание об оплате", () => openMail(c.id)),
     mk("limits", "Настройки: срок, трафик, заметка", () => openLimits(c.id)),
     mk("trash", "Удалить", () => openDelete(c.id)),
   );
@@ -318,7 +321,7 @@ function matches(c) {
   if (serverFilter && servers.length > 1 && c.node !== serverFilter) return false;
   if (!filter) return true;
   return c.name.toLowerCase().includes(filter) || c.ip.includes(filter) ||
-         (c.note || "").toLowerCase().includes(filter);
+         (c.note || "").toLowerCase().includes(filter) || (c.email || "").toLowerCase().includes(filter);
 }
 
 function renderTabs(list, now) {
@@ -425,6 +428,7 @@ async function poll() {
     clients = data.clients;
     cascade = data.cascade;
     xrayAddr = data.xray;
+    mailOn = !!data.mail;
     syncServers(data);
     render(data);
   } catch (e) {
@@ -524,8 +528,9 @@ document.querySelectorAll(".presets").forEach((box) => {
       if (cur > base) base = cur;
     }
     // Дни (тестовый доступ) или месяцы (оплаченный период).
-    // «Тест · 5 дн» ставит отметку теста, оплата на месяцы — снимает.
-    if (form.trial) form.trial.checked = days !== undefined;
+    // «Тест · 5 дн» ставит отметку теста, оплата на месяцы — снимает;
+    // «+1 дн» (компенсация, data-keep-trial) её не трогает.
+    if (form.trial && e.target.dataset.keepTrial === undefined) form.trial.checked = days !== undefined;
     form.expires.value = toISO(days !== undefined
       ? new Date(base.getFullYear(), base.getMonth(), base.getDate() + +days)
       : addMonths(base, +months));
@@ -557,7 +562,7 @@ $("#form-create").addEventListener("submit", async (e) => {
     const { id } = await api("POST", "/api/clients", {
       name: f.name.value, expires: f.expires.value, node, via,
       limit_gb: f.limit_gb.value, limit_period: f.limit_period.value,
-      trial: f.trial.checked, note: f.note.value,
+      trial: f.trial.checked, note: f.note.value, email: f.email.value,
     });
     $("#dlg-create").close();
     toast("Клиент создан");
@@ -673,6 +678,7 @@ function openLimits(id) {
   f.limit_gb.value = c.limit_bytes ? +(c.limit_bytes / 1024 ** 3).toFixed(2) : "";
   f.limit_period.value = c.limit_bytes ? c.limit_period : "month";
   f.note.value = c.note || "";
+  f.email.value = c.email || "";
   f.config_name.value = c.config_name || "";
   f.config_name.placeholder = c.name;
   updateFname(f);
@@ -690,11 +696,72 @@ $("#form-limits").addEventListener("submit", async (e) => {
     await api("PATCH", `/api/clients/${limId}`, {
       expires: f.expires.value, limit_gb: f.limit_gb.value,
       limit_period: f.limit_period.value, reset_usage: f.reset_usage.checked,
-      trial: f.trial.checked, note: f.note.value, config_name: f.config_name.value,
+      trial: f.trial.checked, note: f.note.value, email: f.email.value, config_name: f.config_name.value,
       ...(f.node.value && f.node.value !== f.dataset.node ? { node: f.node.value } : {}),
     });
     $("#dlg-limits").close();
     toast(f.node.value !== f.dataset.node ? "Клиент перенесён — выдайте ему новый конфиг" : "Сохранено");
+    refresh();
+  } catch (err) { toast(err.message, true); }
+});
+
+// ---------------------------------------------------------------- письмо клиенту
+let mailId = null;
+function openMail(id) {
+  const c = clients.find((x) => x.id === id);
+  const f = $("#form-mail");
+  mailId = id;
+  f.reset();
+  f.email.value = c.email || "";
+  $("#mail-name").textContent = c.name + (c.expires_date ? ` · действует до ${fmtDay(c.expires_date)}` : " · бессрочно");
+  const srv = srvOf(c);
+  $("#mail-hint").textContent = !mailOn ? "Сначала настройте почту: Настройки → Почта для клиентов."
+    : `Конфиг AmneziaWG (${c.via === "cascade" && srv.cascade ? "через каскад " + srv.cascade : "напрямую " + (srv.endpoint || "")})` +
+      " придёт файлами .vpn и .conf с инструкцией.";
+  f.querySelectorAll(".mail-actions button").forEach((b) => { b.disabled = !mailOn; });
+  $("#dlg-mail").showModal();
+  if (!f.email.value) f.email.focus();
+}
+$("#form-mail").addEventListener("submit", (e) => e.preventDefault());   // Enter не закрывает окно
+$("#form-mail").addEventListener("click", async (e) => {
+  const kind = e.target.dataset && e.target.dataset.kind;
+  if (!kind) return;
+  const f = $("#form-mail");
+  if (!f.email.reportValidity()) return;
+  const btns = f.querySelectorAll(".mail-actions button");
+  btns.forEach((b) => { b.disabled = true; });
+  const was = e.target.textContent;
+  e.target.textContent = "Отправляю…";
+  try {
+    const r = await api("POST", `/api/clients/${mailId}/email`, { kind, email: f.email.value });
+    $("#dlg-mail").close();
+    toast(kind === "config" ? `Конфиг отправлен на ${r.to}` : `Напоминание отправлено на ${r.to}`);
+    refresh();
+  } catch (err) { toast(err.message, true); }
+  finally { e.target.textContent = was; btns.forEach((b) => { b.disabled = !mailOn; }); }
+});
+
+// ---------------------------------------------------------------- +1 день видимым
+function extendTargets() {
+  return clients.filter((c) => { const r = rows.get(c.id); return c.expires && r && !r.el.hidden; });
+}
+$("#btn-extend-all").addEventListener("click", () => {
+  const list = extendTargets();
+  if (!list.length) { toast("В списке нет клиентов со сроком", true); return; }
+  const scope = [];
+  if (tab !== "all") scope.push(`вкладка «${$(`#tabs button[data-tab="${tab}"]`).firstChild.textContent.trim()}»`);
+  if (serverFilter && servers.length > 1) scope.push(`сервер «${(servers.find((s) => s.id === serverFilter) || {}).name}»`);
+  if (filter) scope.push(`поиск «${filter}»`);
+  $("#extend-text").textContent = `Клиентов со сроком в списке: ${list.length}` +
+    (scope.length ? ` (${scope.join(", ")})` : " — все") + ".";
+  $("#dlg-extend").showModal();
+});
+$("#extend-confirm").addEventListener("click", async () => {
+  const ids = extendTargets().map((c) => c.id);
+  $("#dlg-extend").close();
+  try {
+    const r = await api("POST", "/api/clients/extend", { ids, days: 1 });
+    toast(`Продлено на 1 день: ${r.extended} ${plural(r.extended, "клиент", "клиента", "клиентов")}`);
     refresh();
   } catch (err) { toast(err.message, true); }
 });

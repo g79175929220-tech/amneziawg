@@ -20,6 +20,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import awg
 import jobs
+import mail
 import nodes
 import totp
 import xray
@@ -277,7 +278,7 @@ def api_clients():
             "share_expires": shares.get(c["id"]),
             "via": c.get("via", "direct"),
             "node": awg.node_id(c),
-            "trial": bool(c.get("trial")), "note": c.get("note", ""),
+            "trial": bool(c.get("trial")), "note": c.get("note", ""), "email": c.get("email", ""),
             "config_name": c.get("config_name") or "", "file_name": file_name(config_name(c)),
             # конфиг на устройстве со старым адресом (сменили Endpoint, порт или маршрут)
             "stale": awg.stale(state, c),
@@ -285,7 +286,8 @@ def api_clients():
     return {"up": awg.LOCAL not in live.down, "now": int(now), "clients": out,
             "cascade": state["server"].get("cascade") or None,
             "servers": servers_info(state, live),
-            "xray": xray.link_address(state) if xray.enabled(state) else None}
+            "xray": xray.link_address(state) if xray.enabled(state) else None,
+            "mail": mail.configured(mail.settings(state))}
 
 
 def servers_info(state, live=None):
@@ -300,6 +302,13 @@ def servers_info(state, live=None):
             "clients": sum(1 for c in state["clients"] if awg.node_id(c) == nid),
         })
     return out
+
+
+def _parse_email(val):
+    addr = str(val or "").strip()[:120]
+    if addr and not mail.valid_email(addr):
+        abort(400, "Неверный e-mail")
+    return addr
 
 
 def _parse_node(state, val):
@@ -321,10 +330,11 @@ def api_create():
     expires = _parse_expires(data.get("expires"))       # до try: 400, а не 500
     via = "cascade" if data.get("via") == "cascade" else "direct"
     note = str(data.get("note", "")).strip()[:200]
+    email = _parse_email(data.get("email"))
     node = _parse_node(awg.load(), data.get("node"))
     try:
         c = awg.add_client(name, expires=expires, limit_bytes=limit, limit_period=period, via=via,
-                           trial=bool(data.get("trial")), note=note, node=node)
+                           trial=bool(data.get("trial")), note=note, node=node, email=email)
     except Exception as e:  # noqa: BLE001
         app.logger.exception("Не удалось создать клиента %r", name)
         return {"error": str(e)}, 500
@@ -355,6 +365,8 @@ def api_update(cid):
         fields["trial"] = bool(data["trial"])
     if "note" in data:
         fields["note"] = str(data["note"]).strip()[:200]
+    if "email" in data:
+        fields["email"] = _parse_email(data["email"])
     if "config_name" in data:
         fields["config_name"] = str(data["config_name"]).strip()[:40] or None
     if "node" in data:
@@ -364,6 +376,52 @@ def api_update(cid):
     except ValueError as e:
         return {"error": str(e)}, 409
     return {"ok": True}
+
+
+@app.post("/api/clients/extend")
+def api_extend():
+    """+N дней сразу нескольким клиентам (компенсация за перерыв в работе)."""
+    data = request.get_json(silent=True) or {}
+    try:
+        days = int(data.get("days", 1))
+    except (TypeError, ValueError):
+        abort(400, "Неверное число дней")
+    if not 1 <= days <= 365:
+        abort(400, "Неверное число дней")
+    ids = [str(i) for i in data.get("ids") or []][:10000]
+    if not ids:
+        abort(400, "Не выбраны клиенты")
+    return {"extended": awg.extend_clients(ids, days)}
+
+
+@app.post("/api/clients/<cid>/email")
+def api_email(cid):
+    """Письмо клиенту: kind=config — новый конфиг во вложении, kind=remind — напоминание об оплате.
+    email в запросе — адрес (сохраняется у клиента)."""
+    _get_client(cid)
+    data = request.get_json(silent=True) or {}
+    kind = data.get("kind")
+    if kind not in ("config", "remind"):
+        abort(400, "kind: config или remind")
+    if "email" in data:
+        addr = _parse_email(data["email"])
+        if addr != _get_client(cid)[1].get("email", ""):
+            awg.update_client(cid, email=addr)
+    state, c = _get_client(cid)
+    cfg = mail.settings(state)
+    try:
+        if kind == "config":
+            subject, body, files = mail.config_mail(state, c, file_name(config_name(c)),
+                                                     file_name(config_name(c), short=True))
+        else:
+            subject, body = mail.remind_mail(cfg, c)
+            files = []
+        mail.send(cfg, c.get("email", ""), subject, body, files)
+    except RuntimeError as e:
+        return {"error": str(e)}, 502
+    if kind == "config":
+        awg.mark_issued(cid)            # конфиг выдан — пометка «старый конфиг» снимается
+    return {"ok": True, "to": c["email"]}
 
 
 SHARE_TTLS = {"1h": 3600, "24h": 86400, "7d": 7 * 86400}
@@ -718,6 +776,8 @@ def _settings():
                         raise ValueError("Нужны токен бота и chat id")
                     jobs.send("✅ Панель AmneziaWG подключена к Telegram.\n\n" + jobs.digest_text(state), n)
                     flash("Тестовое сообщение отправлено — проверьте Telegram", "ok")
+            elif action in ("mail", "mail_test"):
+                _settings_mail(state, action)
             elif action in ("2fa_start", "2fa_confirm", "2fa_cancel", "2fa_disable", "2fa_codes"):
                 _settings_2fa(action)
             elif action == "password":
@@ -755,10 +815,43 @@ def _settings():
                            x=xray.settings(state), x_installed=xray.installed(),
                            x_active=xray.enabled(state) and subprocess.run(
                                ["systemctl", "is-active", "-q", xray.SERVICE]).returncode == 0,
-                           x_users=len(xray.users(state)) if xray.enabled(state) else 0)
+                           x_users=len(xray.users(state)) if xray.enabled(state) else 0,
+                           mail=mail.settings(state),
+                           mail_pw_masked="•" * 8 if mail.settings(state)["password"] else "")
 
 
 REPO_BRANCH = "claude/amnesiawg-web-panel-1kuz00"
+
+
+def _settings_mail(state, action):
+    """Почта для писем клиентам: SMTP-сервер, отправитель, шаблон напоминания."""
+    m = mail.settings(state)
+    host = request.form.get("host", "").strip()
+    if host and not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+        raise ValueError("Почтовый сервер укажите именем, например smtp.yandex.ru")
+    port = int(request.form.get("port") or 465)
+    if not 1 <= port <= 65535:
+        raise ValueError("Неверный порт")
+    from_addr = request.form.get("from_addr", "").strip()
+    if from_addr and not mail.valid_email(from_addr):
+        raise ValueError("Неверный адрес отправителя")
+    m.update(host=host, port=port, user=request.form.get("user", "").strip(),
+             from_addr=from_addr, from_name=request.form.get("from_name", "").strip()[:80],
+             signature=request.form.get("signature", "").strip()[:1000],
+             remind_subject=request.form.get("remind_subject", "").strip()[:200] or mail.DEFAULT_REMIND_SUBJECT,
+             remind_text=request.form.get("remind_text", "").strip()[:4000] or mail.DEFAULT_REMIND_TEXT)
+    pw = request.form.get("password", "")
+    if pw and not pw.startswith("•"):           # «••••» — пароль не меняли
+        m["password"] = pw
+    state["mail"] = m
+    awg.save(state)
+    if action == "mail_test":
+        to = request.form.get("test_to", "").strip() or from_addr
+        mail.send(m, to, "Проверка почты панели VPN",
+                  "Это тестовое письмо: панель умеет отправлять почту клиентам.")
+        flash(f"Тестовое письмо отправлено на {to}", "ok")
+    else:
+        flash("Настройки почты сохранены", "ok")
 
 
 def _settings_xray(state):

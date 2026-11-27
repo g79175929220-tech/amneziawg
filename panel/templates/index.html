@@ -33,6 +33,7 @@
         <option value="name">По имени</option>
         <option value="traffic">По трафику</option>
       </select>
+      <button class="btn" id="btn-extend-all" title="Продлить на 1 день всех клиентов со сроком, которые сейчас видны в списке (учитывает вкладку, поиск и сервер) — компенсация за перерыв">+1 день</button>
       <button class="btn primary" id="btn-new">
         <svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" fill="currentColor"/></svg>
         Новый клиент
@@ -62,6 +63,8 @@
     <label>Имя <input name="name" maxlength="64" required placeholder="например, iphone-ivan" autocomplete="off"></label>
     <label><span>Заметка <span class="muted">(необязательно)</span></span>
       <input name="note" maxlength="200" placeholder="@telegram, телефон, оплата…" autocomplete="off"></label>
+    <label><span>E-mail <span class="muted">(необязательно — для отправки конфига и напоминаний)</span></span>
+      <input name="email" type="email" maxlength="120" placeholder="client@mail.ru" autocomplete="off"></label>
     <label>Действует до <input name="expires" type="date"></label>
     <div class="presets" data-mode="new">
       <button type="button" data-days="5" class="trial">Тест · 5 дн</button>
@@ -123,11 +126,13 @@
     <h3>Настройки клиента</h3>
     <p class="muted small" id="limits-name"></p>
     <label>Заметка <input name="note" maxlength="200" placeholder="@telegram, телефон, оплата…" autocomplete="off"></label>
+    <label>E-mail <input name="email" type="email" maxlength="120" placeholder="client@mail.ru" autocomplete="off"></label>
     <label><span>Название конфига <span class="muted">(файл и имя в приложении)</span></span>
       <input name="config_name" maxlength="40" autocomplete="off"></label>
     <p class="muted small" id="limits-fname"></p>
     <label>Действует до <input name="expires" type="date"></label>
     <div class="presets" data-mode="extend">
+      <button type="button" data-days="1" data-keep-trial title="Компенсация: +1 день, отметку «Тест» не трогает">+1 дн</button>
       <button type="button" data-days="5" class="trial">+5 дн</button>
       <button type="button" data-months="1">+1 мес</button>
       <button type="button" data-months="3">+3 мес</button>
@@ -181,6 +186,35 @@
   <div class="modal-actions">
     <button class="btn" onclick="this.closest('dialog').close()">Закрыть</button>
     <button class="btn primary" id="share-create">Создать ссылку</button>
+  </div>
+</dialog>
+
+<!-- Письмо клиенту -->
+<dialog id="dlg-mail" class="modal">
+  <form method="dialog" id="form-mail">
+    <h3>Письмо клиенту</h3>
+    <p class="muted small" id="mail-name"></p>
+    <label>E-mail клиента <input name="email" type="email" maxlength="120" required placeholder="client@mail.ru" autocomplete="off"></label>
+    <p class="muted small" id="mail-hint"></p>
+    <div class="mail-actions">
+      <button type="button" class="btn primary" data-kind="config">Отправить новый конфиг</button>
+      <button type="button" class="btn" data-kind="remind">Напомнить об оплате</button>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn" onclick="this.closest('dialog').close()">Закрыть</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- +1 день всем видимым -->
+<dialog id="dlg-extend" class="modal">
+  <h3>Продлить на 1 день?</h3>
+  <p id="extend-text"></p>
+  <p class="muted small">Каждому срок сдвинется на день вперёд (если срок уже прошёл — до завтра,
+     и клиент включится снова). Бессрочных это не касается.</p>
+  <div class="modal-actions">
+    <button class="btn" onclick="this.closest('dialog').close()">Отмена</button>
+    <button class="btn primary" id="extend-confirm">Продлить</button>
   </div>
 </dialog>
 

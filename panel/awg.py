@@ -431,7 +431,7 @@ def next_ip(state, nid=LOCAL):
 
 
 def add_client(name, expires=None, limit_bytes=None, limit_period="total", via="direct",
-               trial=False, note="", node=LOCAL):
+               trial=False, note="", node=LOCAL, email=""):
     with _lock:
         state = load()
         server_by_id(state, node)            # KeyError, если такого сервера нет
@@ -453,6 +453,7 @@ def add_client(name, expires=None, limit_bytes=None, limit_period="total", via="
             "via": via,
             "trial": bool(trial),       # тестовый доступ
             "note": note,               # контакт, оплата и т.п. — для поиска
+            "email": email,             # для писем: конфиг, напоминание об оплате
         }
         state["clients"].append(c)
         save(state)
@@ -682,6 +683,37 @@ def update_client(cid, **fields):
         _account(state, None)
         save(state)
         apply(state)
+
+
+def extend_expiry(ts, days, now=None):
+    """Срок ts (конец дня) + days дней. Если срок уже прошёл — от сегодняшнего дня,
+    как кнопки «+N» в окне клиента: компенсация не должна сгорать в прошлом."""
+    now = time.time() if now is None else now
+    base = time.localtime(max(ts, now))
+    day_end = time.mktime((base.tm_year, base.tm_mon, base.tm_mday + int(days), 23, 59, 59, 0, 0, -1))
+    return int(day_end)
+
+
+def extend_clients(ids, days):
+    """+days дней всем клиентам из ids, у которых есть срок. Отключённые по сроку
+    включаются снова. Возвращает число продлённых."""
+    with _lock:
+        state = load()
+        _account(state, status(state))
+        ids, now, n = set(ids), time.time(), 0
+        for c in state["clients"]:
+            if c["id"] not in ids or not c.get("expires"):
+                continue
+            c["expires"] = extend_expiry(c["expires"], days, now)
+            n += 1
+            if (not c["enabled"] and c.get("disabled_reason") == "expired"
+                    and c["expires"] >= now and not over_limit(c)):
+                c["enabled"], c["disabled_reason"] = True, None
+        if n:
+            _account(state, None)
+            save(state)
+            apply(state)
+        return n
 
 
 def delete_client(cid):

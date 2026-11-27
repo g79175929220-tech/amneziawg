@@ -171,6 +171,36 @@
      с ботом, не в группу.</p>
 </div>
 
+<div class="card" id="mail">
+  <h2>Почта для клиентов {% if mail.host and mail.from_addr %}<span class="chip ok">настроена</span>{% endif %}</h2>
+  <p class="muted small">С этого ящика панель отправляет клиентам новый конфиг и напоминание об оплате
+     (кнопка с конвертом у клиента). Для Яндекса: smtp.yandex.ru, порт 465, логин — адрес ящика,
+     пароль — <b>пароль приложения</b> (Яндекс ID → Безопасность → Пароли приложений → Почта).
+     Mail.ru: smtp.mail.ru, 465. Gmail: smtp.gmail.com, 465, тоже пароль приложения.</p>
+  <form method="post" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Почтовый сервер (SMTP) <input name="host" value="{{ mail.host }}" placeholder="smtp.yandex.ru" autocomplete="off"></label>
+    <label>Порт <input name="port" type="number" min="1" max="65535" value="{{ mail.port }}"></label>
+    <label>Логин <input name="user" value="{{ mail.user }}" placeholder="vpn@yandex.ru" autocomplete="off"></label>
+    <label>Пароль приложения <input name="password" type="password" value="{{ mail_pw_masked }}" autocomplete="new-password"></label>
+    <label>Адрес отправителя <input name="from_addr" type="email" value="{{ mail.from_addr }}" placeholder="vpn@yandex.ru"></label>
+    <label><span>Имя отправителя <span class="muted">(необязательно)</span></span>
+      <input name="from_name" value="{{ mail.from_name }}" placeholder="VPN"></label>
+    <label class="wide"><span>Подпись в конце писем <span class="muted">(необязательно)</span></span>
+      <textarea name="signature" rows="2" placeholder="Telegram: @…, телефон для оплаты…">{{ mail.signature }}</textarea></label>
+    <label class="wide">Тема напоминания об оплате <input name="remind_subject" value="{{ mail.remind_subject }}"></label>
+    <label class="wide"><span>Текст напоминания <span class="muted">— {date} подставится дата окончания,
+      {days} — сколько дней осталось, {name} — название конфига</span></span>
+      <textarea name="remind_text" rows="6">{{ mail.remind_text }}</textarea></label>
+    <label class="wide"><span>Куда отправить тест <span class="muted">(пусто — на адрес отправителя)</span></span>
+      <input name="test_to" type="email" placeholder="{{ mail.from_addr or 'you@example.com' }}"></label>
+    <div class="btn-row">
+      <button name="action" value="mail">Сохранить</button>
+      <button name="action" value="mail_test" class="secondary">Сохранить и отправить тест</button>
+    </div>
+  </form>
+</div>
+
 <div class="card" id="backups">
   <h2>Резервные копии</h2>
   <p class="muted small">Каждую ночь в 03:00 ({{ notify.tz }}) сохраняется копия клиентов, ключей и настроек;
