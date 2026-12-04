@@ -171,6 +171,45 @@
      с ботом, не в группу.</p>
 </div>
 
+<div class="card" id="probe">
+  <h2>Проверка из России {% if probe.via %}<span class="chip ok">включена</span>{% endif %}</h2>
+  <p class="muted small">Раз в 5 минут панель просит сервер в России проверить, открываются ли оттуда её адреса.
+     Если адрес не открывается две проверки подряд (заблокирован), придёт сообщение в Telegram
+     (нужна галочка «Сразу» выше), когда снова откроется — тоже. Пинг для этого не годится:
+     до заблокированных адресов он проходит.</p>
+  <ol class="muted small steps">
+    <li>Возьмите любой сервер в России (VPS) с Ubuntu или Debian и выполните на нём от root:
+      <pre class="copyable">git clone -b {{ repo_branch }} https://github.com/g79175929220-tech/amneziawg.git &amp;&amp; cd amneziawg &amp;&amp; bash probe.sh "{{ node_key }}"</pre>
+      На нём ставится только маленький агент проверки; этим ключом панель не получает доступ к серверу.</li>
+    <li>Впишите его адрес ниже и нажмите «Проверить сейчас».</li>
+  </ol>
+  <form method="post" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Сервер в России <input name="via" value="{{ probe.via }}" placeholder="root@95.163.1.2" autocomplete="off"></label>
+    <label><span>Ещё адреса <span class="muted">(через запятую, необязательно)</span></span>
+      <input name="extra" value="{{ probe.extra }}" placeholder="1.2.3.4, site.ru:2222"></label>
+    <div class="btn-row">
+      <button name="action" value="probe">Сохранить</button>
+      <button name="action" value="probe_test" class="secondary">Проверить сейчас</button>
+    </div>
+  </form>
+  <table class="backups">
+    {% for label, t in probe_targets %}{% set r = probe_st.by_target.get(t) %}
+    <tr><td>{{ label }}</td><td class="muted">{{ t }}</td>
+      <td>{% if not r %}<span class="muted">ещё не проверялся</span>
+          {% elif r.status == 'ok' %}<span class="chip ok">открывается</span>
+          {% elif r.status == 'self' %}<span class="chip">это сервер проверки</span>
+          {% elif r.status in probe_bad %}<span class="chip bad" title="{{ probe_bad[r.status] }}">не открывается</span>
+          {% else %}<span class="muted">—</span>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% if probe_st.error %}<p class="small" style="color: var(--err)">Последняя проверка не удалась: {{ probe_st.error }}</p>{% endif %}
+  <p class="muted small">Проверяются адреса серверов, входы каскада и адрес XRay. Видна блокировка адреса целиком;
+     если режут только UDP или только AmneziaWG (как бывает на мобильном интернете), проверка этого не покажет.
+     Сервер проверки видит из своей сети: серверы у того же хостера могут открываться у него, даже когда
+     из домашних сетей закрыты.</p>
+</div>
+
 <div class="card" id="mail">
   <h2>Почта для клиентов {% if mail.host and mail.from_addr %}<span class="chip ok">настроена</span>{% endif %}</h2>
   <p class="muted small">С этого ящика панель отправляет клиентам новый конфиг и напоминание об оплате

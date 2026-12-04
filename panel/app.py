@@ -22,6 +22,7 @@ import awg
 import jobs
 import mail
 import nodes
+import probe
 import totp
 import xray
 
@@ -677,10 +678,44 @@ def traffic():
 @app.route("/settings", methods=["GET", "POST"])
 def settings():
     if request.method == "POST":
+        if request.form.get("action") == "probe_test":
+            return _probe_test()                # проверка идёт до 2 минут — не под блокировкой
         # Чтение-изменение-запись state под общей блокировкой (см. awg._StateLock).
         with awg._lock:
             return _settings()
     return _settings()
+
+
+def _save_probe(state):
+    """Проверка из России: сервер в России и дополнительные адреса."""
+    via = request.form.get("via", "").strip()
+    if via:
+        nodes.parse_host(via)
+    extra = " ".join(probe.parse_extra(request.form.get("extra", "")))
+    state["probe"] = {**probe.settings(state), "via": via, "extra": extra}
+    awg.save(state)
+    return state["probe"]
+
+
+def _probe_test():
+    try:
+        with awg._lock:
+            p = _save_probe(awg.load())
+        if not p["via"]:
+            raise ValueError("Укажите сервер в России, например root@95.163.1.2")
+        res = probe.check(awg.load())
+        probe.remember(res)
+        bad = [r for r in res if r["status"] in probe.BAD]
+        ok = [r for r in res if r["status"] == "ok"]
+        if bad:
+            flash("Не открываются из России: " + "; ".join(
+                f"{r['label']} ({r['target'].split(':')[0]}) — {probe.BAD[r['status']]}" for r in bad)
+                + (f". Открываются: {len(ok)}." if ok else ""), "err")
+        else:
+            flash(f"Все адреса открываются из России ({len(ok)})", "ok")
+    except Exception as e:  # noqa: BLE001
+        flash(f"Ошибка: {e}", "err")
+    return redirect(url_for("settings") + "#probe")
 
 
 def _settings():
@@ -778,6 +813,9 @@ def _settings():
                     flash("Тестовое сообщение отправлено — проверьте Telegram", "ok")
             elif action in ("mail", "mail_test"):
                 _settings_mail(state, action)
+            elif action == "probe":
+                _save_probe(state)
+                flash("Настройки проверки из России сохранены", "ok")
             elif action in ("2fa_start", "2fa_confirm", "2fa_cancel", "2fa_disable", "2fa_codes"):
                 _settings_2fa(action)
             elif action == "password":
@@ -817,6 +855,8 @@ def _settings():
                                ["systemctl", "is-active", "-q", xray.SERVICE]).returncode == 0,
                            x_users=len(xray.users(state)) if xray.enabled(state) else 0,
                            mail=mail.settings(state),
+                           probe=probe.settings(state), probe_st=probe.status(),
+                           probe_targets=probe.targets(state), probe_bad=probe.BAD,
                            mail_pw_masked="•" * 8 if mail.settings(state)["password"] else "")
 
 

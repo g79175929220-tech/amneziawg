@@ -347,6 +347,11 @@ def tick(events, down=(), log=print):
     if tg_on and cfg["alerts"]:
         _quota_alerts(state, cfg, log)
 
+    # Проверка из России (блокировки адресов): сама решает, пора ли, и идёт в своём потоке.
+    import probe
+    notify = (lambda text: _safe(lambda: send(text, cfg), log)) if tg_on and cfg["alerts"] else None
+    _safe(lambda: probe.tick(state, notify, log), log)
+
     now = _now_local(cfg)
     today = now.strftime("%Y-%m-%d")
     jobs = state.get("jobs", {})
