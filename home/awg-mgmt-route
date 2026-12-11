@@ -1,0 +1,41 @@
+#!/bin/bash
+# Маршруты служебных туннелей панели, которая стоит отдельно от VPN (например, дома).
+# Основной туннель — mgmt, запасной — mgmt2 (через другой сервер). У обоих в конфиге
+# Table = off: маршруты к адресам из /etc/awg3/mgmt-routes ставит этот скрипт — через
+# основной, пока он на связи (рукопожатие не старше 200 секунд: при PersistentKeepalive оно обновляется раз в ~2 минуты), иначе через запасной.
+# Запускается таймером awg-mgmt-route.timer раз в 20 секунд.
+set -u
+export PATH=/opt/awg3/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LIST=/etc/awg3/mgmt-routes
+MAIN=mgmt
+SPARE=mgmt2
+[[ -f $LIST ]] || exit 0
+
+fresh() {
+  local t
+  t=$(awg show "$1" latest-handshakes 2>/dev/null | awk '{print $2}' | sort -n | tail -1)
+  [[ -n "$t" && "$t" -gt 0 && $(( $(date +%s) - t )) -lt 200 ]]
+}
+
+nets=$(grep -oE '^[0-9./]+' "$LIST")
+[[ -n "$nets" ]] || exit 0
+first=$(echo "$nets" | head -1)
+cur=$(ip -o route show "$first" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+
+if fresh "$MAIN"; then dev=$MAIN
+elif fresh "$SPARE"; then dev=$SPARE
+elif [[ -n "$cur" ]]; then dev=$cur          # оба молчат — ничего не трогаем
+elif ip link show "$MAIN" >/dev/null 2>&1; then dev=$MAIN
+else exit 0
+fi
+ip link show "$dev" >/dev/null 2>&1 || exit 0
+
+changed=0
+for n in $nets; do
+  now=$(ip -o route show "$n" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+  if [[ "$now" != "$dev" ]]; then
+    ip route replace "$n" dev "$dev" && changed=1
+  fi
+done
+[[ $changed == 1 && -n "$cur" && "$cur" != "$dev" ]] && logger -t awg-mgmt-route "служебные маршруты: $cur → $dev"
+exit 0

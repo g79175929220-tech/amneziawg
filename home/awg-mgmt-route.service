@@ -1,0 +1,7 @@
+[Unit]
+Description=Маршруты служебных туннелей панели (основной/запасной)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/awg-mgmt-route

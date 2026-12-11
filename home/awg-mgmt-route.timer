@@ -1,0 +1,10 @@
+[Unit]
+Description=Проверка служебных туннелей панели раз в 20 секунд
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=20s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
