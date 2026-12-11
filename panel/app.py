@@ -299,7 +299,7 @@ def servers_info(state, live=None):
             "id": nid, "name": awg.server_name(state, nid),
             "endpoint": f"{srv['endpoint']}:{srv['port']}", "cascade": srv.get("cascade") or None,
             "up": None if live is None else nid not in live.down,
-            "error": None if nid == awg.LOCAL else nodes.error(nid),
+            "error": nodes.error(nid) if nid != awg.LOCAL or awg.remote(state) else None,
             "clients": sum(1 for c in state["clients"] if awg.node_id(c) == nid),
         })
     return out
@@ -732,11 +732,19 @@ def _settings():
                 if cascade and not re.fullmatch(r"[A-Za-z0-9.-]+:\d{1,5}", cascade):
                     raise ValueError("Адрес каскада укажите как IP:порт, например 95.163.1.2:443")
                 s["cascade"] = cascade
+                if awg.remote(state) and request.form.get("ssh", "").strip():
+                    nodes.parse_host(request.form["ssh"])       # ValueError — понятный текст
+                    if request.form["ssh"].strip() != s["ssh"]:
+                        nodes.forget(awg.LOCAL)
+                    s["ssh"] = request.form["ssh"].strip()
                 s["dns"] = request.form["dns"].strip()
                 s["mtu"] = int(request.form["mtu"])
                 s["keepalive"] = int(request.form["keepalive"])
                 s["default_months"] = max(0, min(120, int(request.form.get("default_months") or 0)))
                 port = int(request.form["port"])
+                if port != s["port"] and awg.remote(state):
+                    raise ValueError("Порт основного сервера меняется только на нём самом "
+                                     "(/etc/awg-node.conf): панель отсюда его не перенастроит")
                 restart = port != s["port"]
                 s["port"] = port
                 awg.save(state)
@@ -765,6 +773,9 @@ def _settings():
                 fields = {"name": request.form.get("name", "").strip()[:40] or "Сервер",
                           "endpoint": request.form["endpoint"].strip(), "cascade": cascade,
                           "dns": request.form["dns"].strip(), "mtu": int(request.form["mtu"])}
+                if request.form.get("ssh", "").strip():
+                    nodes.parse_host(request.form["ssh"])
+                    fields["ssh"] = request.form["ssh"].strip()
                 nodes.update_node(request.form["id"], fields)
                 flash(f"Сервер «{fields['name']}» сохранён", "ok")
             elif action == "node_delete":
@@ -776,6 +787,9 @@ def _settings():
                 nodes.push(state, n, force=True)
                 flash(f"Конфиг отправлен на «{n['name']}»", "ok")
             elif action == "xray":
+                if awg.remote(state):
+                    raise ValueError("XRay работает только на сервере, где стоит панель, "
+                                     "а основной VPN-сервер этой панели — на другой машине")
                 _settings_xray(state)
             elif action == "restart":
                 awg.apply(state, restart=True)
@@ -855,6 +869,7 @@ def _settings():
                                ["systemctl", "is-active", "-q", xray.SERVICE]).returncode == 0,
                            x_users=len(xray.users(state)) if xray.enabled(state) else 0,
                            mail=mail.settings(state),
+                           server_error=nodes.error(awg.LOCAL) if awg.remote(state) else None,
                            probe=probe.settings(state), probe_st=probe.status(),
                            probe_targets=probe.targets(state), probe_bad=probe.BAD,
                            mail_pw_masked="•" * 8 if mail.settings(state)["password"] else "")

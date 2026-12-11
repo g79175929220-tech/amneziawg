@@ -205,6 +205,17 @@ def node_id(c):
     return c.get("node") or LOCAL
 
 
+def remote(state):
+    """Основной сервер на другой машине (панель дома, VPN за границей): панель управляет им
+    по SSH через агент awg-node — так же, как дополнительными серверами."""
+    return bool(state["server"].get("ssh"))
+
+
+def main_node(state):
+    """Основной сервер в виде записи для nodes.call/push/dump."""
+    return dict(state["server"], id=LOCAL, name=server_name(state, LOCAL))
+
+
 def server_by_id(state, nid):
     if nid == LOCAL:
         return state["server"]
@@ -374,6 +385,9 @@ def iface_up(state):
 def apply(state, restart=False):
     """Записать конфиг и применить его к работающему интерфейсу."""
     with _lock:
+        if remote(state):
+            _apply_remote(state, restart)
+            return
         write_conf(state)
         ifc = state["server"]["iface"]
         if restart or not iface_up(state):
@@ -394,8 +408,24 @@ def apply(state, restart=False):
         sync_xray(state)
 
 
+def _apply_remote(state, restart):
+    """Основной сервер на другой машине: конфиг уходит агенту по SSH. Его недоступность не
+    мешает дополнительным серверам; ошибка — после их обновления."""
+    import nodes
+    err = None
+    try:
+        nodes.push(state, main_node(state), force=restart)
+    except Exception as e:  # noqa: BLE001
+        err = e
+    push_nodes(state)
+    if err:
+        raise err
+
+
 def sync_xray(state):
     """XRay (VLESS) — те же клиенты; его сбой не должен мешать AmneziaWG."""
+    if remote(state):
+        return                      # XRay работает только там, где панель, а здесь нет VPN
     import xray
     if not xray.settings(state).get("enabled"):
         # Остановить, только если XRay включали в панели: чужой XRay на сервере не трогаем.
@@ -631,16 +661,20 @@ def check():
         _account_if(state, live)
         save(state)
         if changed:
-            apply(state)
-        elif state.get("nodes"):
-            # Сервер был недоступен или панель перезапустилась — отправить ему конфиг.
+            try:
+                apply(state)
+            except Exception as e:  # noqa: BLE001
+                _log(f"применение конфига: {e}")     # повтор — при следующей проверке
+        elif state.get("nodes") or remote(state):
+            # Сервер был недоступен, панель перезапустилась или клиентов меняли из командной
+            # строки — отправить конфиг (push сравнивает его с отправленным и без изменений
+            # ничего не делает).
             import nodes
-            for n in state["nodes"]:
-                if not nodes.pushed(n["id"]):
-                    try:
-                        nodes.push(state, n)
-                    except Exception as e:  # noqa: BLE001
-                        _log(f"сервер {n['name']}: {e}")
+            for n in ([main_node(state)] if remote(state) else []) + state.get("nodes", []):
+                try:
+                    nodes.push(state, n)
+                except Exception as e:  # noqa: BLE001
+                    _log(f"сервер {n['name']}: {e}")
         return events, live.down
 
 
@@ -791,22 +825,25 @@ def status(state, max_age=None):
     down = set()
     live.ts, live.ifstat = {}, {}
     now = time.time()
-    try:
-        res = subprocess.run(["awg", "show", state["server"]["iface"], "dump"],
-                             capture_output=True, text=True, timeout=CMD_TIMEOUT)
-        if res.returncode == 0:
-            live.update(parse_dump(res.stdout))
-            live.ts[LOCAL] = now
-        else:
+    far = [main_node(state)] if remote(state) else []
+    if not far:
+        try:
+            res = subprocess.run(["awg", "show", state["server"]["iface"], "dump"],
+                                 capture_output=True, text=True, timeout=CMD_TIMEOUT)
+            if res.returncode == 0:
+                live.update(parse_dump(res.stdout))
+                live.ts[LOCAL] = now
+            else:
+                down.add(LOCAL)
+        except subprocess.TimeoutExpired:
             down.add(LOCAL)
-    except subprocess.TimeoutExpired:
-        down.add(LOCAL)
-    w = wan_counters(state["server"]["wan"])
-    if w:
-        live.ifstat[LOCAL] = (*w, now)
-    if state.get("nodes"):
+        w = wan_counters(state["server"]["wan"])
+        if w:
+            live.ifstat[LOCAL] = (*w, now)
+    far += state.get("nodes", [])
+    if far:
         import nodes
-        for n in state["nodes"]:
+        for n in far:
             peers = nodes.dump(n, **({"max_age": max_age} if max_age is not None else {}))
             if peers is None:
                 down.add(n["id"])
@@ -817,7 +854,7 @@ def status(state, max_age=None):
                 if ifs:
                     live.ifstat[n["id"]] = ifs
     import xray
-    if xray.enabled(state):
+    if xray.enabled(state) and not remote(state):
         live.xray, live.xray_ts = xray.stats(), time.time()
     live.down = frozenset(down)
     return live

@@ -5,7 +5,12 @@
 #                              [--restore awg-backup-....tar.gz]   перенос с другого сервера
 #        sudo bash install.sh --node "ssh-ed25519 AAAA... awg-panel"
 #                              дополнительный сервер без своей панели: им управляет панель,
-#                              чей ключ указан (Настройки → Серверы)
+#                              чей ключ указан (Настройки → Серверы). Если здесь уже стоит
+#                              панель — её VPN остаётся (те же ключи, порт, клиенты), а сама
+#                              панель останавливается: дальше этим сервером управляет другая
+#        sudo bash install.sh --restore копия.tar.gz --remote-main root@IP
+#                              только панель (например, дома): основной VPN-сервер из копии
+#                              остаётся на своей машине, панель управляет им по SSH
 #
 # AmneziaWG 3.1 ставится изолированно в /opt/awg3 (userspace amneziawg-go + awg-tools 3.1),
 # конфиги — в /etc/awg3, юнит — awg3-quick@. Системные awg/awg-quick, модуль ядра и уже
@@ -26,6 +31,7 @@ IFACE=""
 SUBNET=""
 RESTORE=""
 NODE_KEY=""
+REMOTE_MAIN=""
 BUILD_ONLY=0
 USER_PORT=0
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,6 +46,7 @@ while [[ $# -gt 0 ]]; do
     --subnet) SUBNET="$2"; shift 2 ;;
     --restore) RESTORE="$(realpath "$2")"; shift 2 ;;
     --node) NODE_KEY="$2"; shift 2 ;;
+    --remote-main) REMOTE_MAIN="$2"; shift 2 ;;
     --build-only) BUILD_ONLY=1; shift ;;   # только AmneziaWG 3.1 и юнит awg3-quick@ (для wg-simple.sh --awg)
     *) echo "Неизвестный параметр: $1"; exit 1 ;;
   esac
@@ -193,6 +200,13 @@ if [[ -n "$NODE_KEY" ]]; then
   if [[ -f $NODE_CONF ]]; then
     . $NODE_CONF; AWG_PORT=$PORT
     log "Сервер уже подключался к панели: интерфейс $IFACE, порт $AWG_PORT"
+  elif [[ -f $STATE ]]; then
+    # Здесь работала панель: её VPN становится сервером под управлением другой панели
+    # (перенесённой из копии) — интерфейс, порт и конфиг те же, клиенты не замечают.
+    IFACE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["server"]["iface"])' "$STATE")
+    AWG_PORT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["server"]["port"])' "$STATE")
+    log "Здесь работала панель: её туннель $IFACE (порт $AWG_PORT) остаётся, панель останавливается"
+    systemctl disable --now awg-panel 2>/dev/null || true
   else
     if [[ -z "$IFACE" ]]; then
       i=3; while iface_taken "awg$i"; do i=$((i+1)); done; IFACE="awg$i"
@@ -238,6 +252,26 @@ if [[ -n "$RESTORE" ]]; then
   fi
   AWG_PANEL_DIR=/etc/awg-panel python3 "$SRC_DIR/panel/jobs.py" restore "$RESTORE"
 fi
+
+if [[ -n "$REMOTE_MAIN" ]]; then
+  [[ -f "$STATE" ]] || { echo "--remote-main — только вместе с --restore копия.tar.gz (или поверх уже перенесённой панели)"; exit 1; }
+  [[ "$REMOTE_MAIN" =~ ^([a-z_][a-z0-9_-]*@)?[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || { echo "--remote-main: укажите root@IP или root@IP:порт"; exit 1; }
+  python3 - "$STATE" "$REMOTE_MAIN" <<'PY'
+import json, os, sys
+p, ssh = sys.argv[1], sys.argv[2]
+st = json.load(open(p))
+st["server"]["ssh"] = ssh
+tmp = p + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(st, f, indent=2, ensure_ascii=False)
+os.chmod(tmp, 0o600)
+os.replace(tmp, p)
+PY
+fi
+# Основной VPN-сервер на другой машине — здесь только панель: свой туннель не поднимаем.
+REMOTE=""
+[[ -f "$STATE" ]] && REMOTE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["server"].get("ssh",""))' "$STATE")
+[[ -n "$REMOTE" ]] && log "Основной VPN-сервер — $REMOTE (по SSH), здесь только панель"
 
 log "Проверка, что не мешаем существующим туннелям"
 if command -v docker >/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qi amnezia; then
@@ -288,6 +322,11 @@ if ! systemctl is-active -q awg-panel; then
   while tcp_busy "$PANEL_PORT"; do PANEL_PORT=$((PANEL_PORT+1)); done
 fi
 
+WAN=$(ip -4 route show default | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+if [[ -n "$REMOTE" ]]; then
+  # Адрес панели — в локальной сети этой машины.
+  ENDPOINT=$(ip -4 addr show "$WAN" | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
+else
 log "Включение пересылки IP-пакетов"
 cat > /etc/sysctl.d/99-amneziawg.conf <<SYSCTL
 net.ipv4.ip_forward = 1
@@ -295,8 +334,8 @@ SYSCTL
 # Только этот параметр: sysctl --system перечитал бы все файлы и мог сбросить значения,
 # выставленные Docker на лету.
 sysctl -qw net.ipv4.ip_forward=1
+fi
 
-WAN=$(ip -4 route show default | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 [[ -n "$ENDPOINT" ]] || ENDPOINT=$(curl -4 -fsS --max-time 5 https://api.ipify.org || ip -4 addr show "$WAN" | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
 log "Внешний интерфейс: $WAN, адрес сервера: $ENDPOINT"
 
@@ -341,11 +380,14 @@ install_xray() {
     fi
   fi
 }
-install_xray
+[[ -n "$REMOTE" ]] || install_xray
 
 export PATH="$PREFIX/bin:$PATH" AWG_CONF_DIR="$CONF_DIR" AWG_SERVICE="awg3-quick@{iface}"
 PANEL_PY="/opt/awg-panel/venv/bin/python /opt/awg-panel/app.py"
 
+if [[ -n "$REMOTE" ]]; then
+  log "Свой туннель здесь не нужен: конфиг основного сервера панель отправит на $REMOTE"
+else
 if [[ -n "$RESTORE" ]]; then
   # Новый сервер: другой внешний интерфейс и, возможно, IP (если Endpoint был IP, а не домен).
   /opt/awg-panel/venv/bin/python /opt/awg-panel/jobs.py fixup --public-ip "$ENDPOINT" --wan "$WAN"
@@ -367,6 +409,7 @@ else
   if ! systemctl restart "awg3-quick@$IFACE"; then
     journalctl -u "awg3-quick@$IFACE" --no-pager -n 30; exit 1
   fi
+fi
 fi
 
 if [[ ! -f /etc/awg-panel/panel.json ]]; then
@@ -401,12 +444,17 @@ systemctl enable awg-panel >/dev/null 2>&1
 systemctl restart awg-panel
 
 if command -v ufw >/dev/null && ufw status | grep -q active; then
-  ufw allow "$AWG_PORT/udp"; ufw allow "$PANEL_PORT/tcp"
+  [[ -n "$REMOTE" ]] || ufw allow "$AWG_PORT/udp"
+  ufw allow "$PANEL_PORT/tcp"
 fi
 
 echo
 log "Готово!"
-echo "  AmneziaWG:  $ENDPOINT:$AWG_PORT/udp (протокол $PROTO.x, интерфейс $IFACE, подсеть $SUBNET)"
+if [[ -n "$REMOTE" ]]; then
+  echo "  AmneziaWG:  на $REMOTE (управляется отсюда по SSH)"
+else
+  echo "  AmneziaWG:  $ENDPOINT:$AWG_PORT/udp (протокол $PROTO.x, интерфейс $IFACE, подсеть $SUBNET)"
+fi
 echo "  Панель:     https://$ENDPOINT:$PANEL_PORT"
 echo "  Логин:      admin"
 echo "  Пароль:     $PANEL_PASS"

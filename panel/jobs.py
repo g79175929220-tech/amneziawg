@@ -337,7 +337,7 @@ def tick(events, down=(), log=print):
             title = f"{awg.server_name(state, nid)} · {srv['endpoint']}:{srv['port']}"
             if t["fails"] >= 2 and not t["down"]:
                 t["down"] = True
-                err = "" if nid == awg.LOCAL else f"\n<i>{_h(_node_error(nid))}</i>"
+                err = "" if nid == awg.LOCAL and not awg.remote(state) else f"\n<i>{_h(_node_error(nid))}</i>"
                 _safe(lambda: send(f"🔴 <b>Сервер не отвечает</b>: {_h(title)}\n"
                                    f"Его клиенты не могут подключиться.{err}", cfg), log)
             elif up and t["down"]:

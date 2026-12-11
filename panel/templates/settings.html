@@ -2,11 +2,17 @@
 {% block body %}
 <div class="card">
   <h2>Сервер</h2>
+  {% if s.ssh %}
+  <p class="muted small">VPN этого сервера работает на другой машине — панель управляет им по SSH
+     ({{ s.ssh }}, интерфейс {{ s.iface }}, подсеть {{ s.subnet }}), как дополнительными серверами.
+     {% if server_error %}<br><span class="bad">{{ server_error }}</span>{% endif %}</p>
+  {% endif %}
   <form method="post" class="form-grid">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="server">
     <label>Название сервера <input name="name" value="{{ s.get('name', '') }}" placeholder="Основной" maxlength="40"></label>
     <label>Endpoint (IP/домен) <input name="endpoint" value="{{ s.endpoint }}" required></label>
+    {% if s.ssh %}<label>Адрес SSH VPN-сервера (для панели) <input name="ssh" value="{{ s.ssh }}" required></label>{% endif %}
     <label>UDP-порт <input name="port" type="number" min="1" max="65535" value="{{ s.port }}"></label>
     <label>DNS для клиентов <input name="dns" value="{{ s.dns }}"></label>
     <label>MTU <input name="mtu" type="number" min="1280" max="1500" value="{{ s.mtu }}"></label>
@@ -82,6 +88,7 @@
       <input type="hidden" name="id" value="{{ n.id }}">
       <label>Название <input name="name" value="{{ n.name }}" maxlength="40"></label>
       <label>Endpoint (IP/домен) <input name="endpoint" value="{{ n.endpoint }}" required></label>
+      <label>Адрес SSH (для панели) <input name="ssh" value="{{ n.ssh }}" required></label>
       <label>DNS для клиентов <input name="dns" value="{{ n.dns }}"></label>
       <label>MTU <input name="mtu" type="number" min="1280" max="1500" value="{{ n.mtu }}"></label>
       <label>Адрес каскада (IP:порт входного сервера)

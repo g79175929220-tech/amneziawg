@@ -87,14 +87,28 @@ def call(node, action, inp=None, timeout=TIMEOUT):
     try:
         res = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
+        _drop_master(target, port)
         raise RuntimeError(f"сервер {node['ssh']} не ответил за {timeout} с") from None
     if res.returncode != 0:
+        # Общее соединение могло повиснуть (смена сети) или открыться со старыми правами
+        # ключа — следующая попытка пусть начнёт с нового.
+        _drop_master(target, port)
         err = (res.stderr or res.stdout).strip().splitlines()
         err = err[-1] if err else f"код {res.returncode}"
         if "Permission denied" in err:
             err = "нет доступа по ключу панели — на сервере не выполнен install.sh --node с этим ключом"
         raise RuntimeError(f"{node['ssh']}: {err}")
     return res.stdout
+
+
+def _drop_master(target, port):
+    if SSH_CMD:
+        return
+    try:
+        subprocess.run(["ssh", "-O", "exit", "-p", str(port), "-o", f"ControlPath={CTL_DIR}/%C", target],
+                       capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def info(addr):
@@ -262,6 +276,8 @@ def update_node(nid, fields):
         node = awg.server_by_id(state, nid)
         if any(k in fields and fields[k] != node.get(k) for k in ("endpoint", "port", "cascade")):
             awg.remember_issued(state)
+        if fields.get("ssh") and fields["ssh"] != node.get("ssh"):
+            forget(nid)                      # прежние ошибки и кеш — от старого адреса
         node.update(fields)
         awg.save(state)
         try:
