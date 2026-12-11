@@ -307,6 +307,7 @@ def api_clients():
             "via": c.get("via", "direct"),
             "node": awg.node_id(c),
             "trial": bool(c.get("trial")), "note": c.get("note", ""), "email": c.get("email", ""),
+            "device": c.get("device") or "",
             "config_name": c.get("config_name") or "", "file_name": file_name(config_name(c)),
             # конфиг на устройстве со старым адресом (сменили Endpoint, порт или маршрут)
             "stale": awg.stale(state, c),
@@ -330,6 +331,14 @@ def servers_info(state, live=None):
             "clients": sum(1 for c in state["clients"] if awg.node_id(c) == nid),
         })
     return out
+
+
+DEVICES = ("phone", "tablet", "pc", "tv", "car", "server")
+
+
+def _parse_device(val):
+    dev = str(val or "")
+    return dev if dev in DEVICES else ""
 
 
 def _parse_email(val):
@@ -362,7 +371,8 @@ def api_create():
     node = _parse_node(awg.load(), data.get("node"))
     try:
         c = awg.add_client(name, expires=expires, limit_bytes=limit, limit_period=period, via=via,
-                           trial=bool(data.get("trial")), note=note, node=node, email=email)
+                           trial=bool(data.get("trial")), note=note, node=node, email=email,
+                           device=_parse_device(data.get("device")))
     except Exception as e:  # noqa: BLE001
         app.logger.exception("Не удалось создать клиента %r", name)
         return {"error": str(e)}, 500
@@ -395,6 +405,8 @@ def api_update(cid):
         fields["note"] = str(data["note"]).strip()[:200]
     if "email" in data:
         fields["email"] = _parse_email(data["email"])
+    if "device" in data:
+        fields["device"] = _parse_device(data["device"])
     if "config_name" in data:
         fields["config_name"] = str(data["config_name"]).strip()[:40] or None
     if "node" in data:

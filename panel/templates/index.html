@@ -27,6 +27,11 @@
     <div class="list-tools">
       <input type="search" id="search" placeholder="Поиск: имя, IP, заметка">
       <select id="server-filter" title="Сервер" aria-label="Сервер" hidden></select>
+      <select id="device-filter" title="Устройство" aria-label="Устройство">
+        <option value="">Все устройства</option><option value="mobile">Телефоны и планшеты</option>
+        <option value="pc">Компьютеры</option><option value="other">Остальные</option>
+        <option value="none">Не указано</option>
+      </select>
       <select id="sort" title="Сортировка" aria-label="Сортировка">
         <option value="created">Сначала старые</option>
         <option value="expires">По окончанию срока</option>
@@ -61,6 +66,11 @@
   <form method="dialog" id="form-create">
     <h3>Новый клиент</h3>
     <label>Имя <input name="name" maxlength="64" required placeholder="например, iphone-ivan" autocomplete="off"></label>
+    <label>Устройство <select name="device">
+      <option value="">не указано</option><option value="phone">Телефон</option>
+      <option value="tablet">Планшет</option><option value="pc">Компьютер</option>
+      <option value="tv">Телевизор / приставка</option><option value="car">Автомобиль</option>
+      <option value="server">Сервер / служебный</option></select></label>
     <label><span>Заметка <span class="muted">(необязательно)</span></span>
       <input name="note" maxlength="200" placeholder="@telegram, телефон, оплата…" autocomplete="off"></label>
     <label><span>E-mail <span class="muted">(необязательно — для отправки конфига и напоминаний)</span></span>
@@ -125,6 +135,11 @@
   <form method="dialog" id="form-limits">
     <h3>Настройки клиента</h3>
     <p class="muted small" id="limits-name"></p>
+    <label>Устройство <select name="device">
+      <option value="">не указано</option><option value="phone">Телефон</option>
+      <option value="tablet">Планшет</option><option value="pc">Компьютер</option>
+      <option value="tv">Телевизор / приставка</option><option value="car">Автомобиль</option>
+      <option value="server">Сервер / служебный</option></select></label>
     <label>Заметка <input name="note" maxlength="200" placeholder="@telegram, телефон, оплата…" autocomplete="off"></label>
     <label>E-mail <input name="email" type="email" maxlength="120" placeholder="client@mail.ru" autocomplete="off"></label>
     <label><span>Название конфига <span class="muted">(файл и имя в приложении)</span></span>

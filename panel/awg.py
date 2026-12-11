@@ -461,7 +461,7 @@ def next_ip(state, nid=LOCAL):
 
 
 def add_client(name, expires=None, limit_bytes=None, limit_period="total", via="direct",
-               trial=False, note="", node=LOCAL, email=""):
+               trial=False, note="", node=LOCAL, email="", device=""):
     with _lock:
         state = load()
         server_by_id(state, node)            # KeyError, если такого сервера нет
@@ -484,6 +484,7 @@ def add_client(name, expires=None, limit_bytes=None, limit_period="total", via="
             "trial": bool(trial),       # тестовый доступ
             "note": note,               # контакт, оплата и т.п. — для поиска
             "email": email,             # для писем: конфиг, напоминание об оплате
+            "device": device,           # phone / tablet / pc / tv / car / server — пометка для списка
         }
         state["clients"].append(c)
         save(state)

@@ -15,6 +15,8 @@ let xrayAddr = null;         // адрес в ссылках XRay, если XRay
 let mailOn = false;          // почта для писем клиентам настроена
 let serverFilter = "";
 try { serverFilter = localStorage.getItem("server") || ""; } catch {}
+let deviceFilter = "";
+try { deviceFilter = localStorage.getItem("device") || ""; } catch {}
 const srvOf = (c) => servers.find((s) => s.id === c.node) || servers[0] || {};
 let filter = "";
 
@@ -113,6 +115,18 @@ const ICONS = {
   trash: "M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z",
   mail: "M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5z",
 };
+// Тип устройства клиента: значок в кружке вместо инициалов.
+const DEVICES = {
+  phone: ["Телефон", "M16 1H8a3 3 0 0 0-3 3v16a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3V4a3 3 0 0 0-3-3zm-2 20h-4v-1h4zm3-3H7V4h10z"],
+  tablet: ["Планшет", "M18.5 0h-14A2.5 2.5 0 0 0 2 2.5v19A2.5 2.5 0 0 0 4.5 24h14a2.5 2.5 0 0 0 2.5-2.5v-19A2.5 2.5 0 0 0 18.5 0zm-7 23c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm7.5-4H4V3h15z"],
+  pc: ["Компьютер", "M20 18c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2zM4 6h16v10H4z"],
+  tv: ["Телевизор / приставка", "M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18z"],
+  car: ["Автомобиль", "M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11z"],
+  server: ["Сервер / служебный", "M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"],
+};
+function deviceGroup(d) {
+  return !d ? "none" : d === "phone" || d === "tablet" ? "mobile" : d === "pc" ? "pc" : "other";
+}
 
 // ---------------------------------------------------------------- график
 function sparkPath(values, max, w, h) {
@@ -144,9 +158,12 @@ function buildRow(c) {
   const avatar = document.createElement("div");
   avatar.className = "avatar";
   const avText = document.createElement("span");
+  const avIcon = svg("svg", { viewBox: "0 0 24 24", class: "dev" });
+  const avPath = svg("path", { fill: "currentColor" });
+  avIcon.appendChild(avPath);
   const dot = document.createElement("i");
   dot.className = "dot";
-  avatar.append(avText, dot);
+  avatar.append(avText, avIcon, dot);
 
   const info = document.createElement("div");
   info.className = "info";
@@ -227,7 +244,7 @@ function buildRow(c) {
   );
 
   li.append(spark, avatar, info, traffic, actions);
-  return { el: li, avatar, avText, dot, name, trial, stale, note, ip, seen, exp, link, quota, barFill, quotaText,
+  return { el: li, avatar, avText, avIcon, avPath, dot, name, trial, stale, note, ip, seen, exp, link, quota, barFill, quotaText,
            tDown, tUp, cb, pDown, pUp,
            prev: null, hist: { down: [], up: [] } };
 }
@@ -237,6 +254,11 @@ function updateRow(row, c, now) {
   row.el.classList.toggle("online", c.online);
   row.avatar.style.setProperty("--h", hue(c.name));
   row.avText.textContent = initials(c.name);
+  const dev = DEVICES[c.device];
+  row.avText.hidden = !!dev;
+  row.avIcon.style.display = dev ? "" : "none";
+  if (dev) row.avPath.setAttribute("d", dev[1]);
+  row.avatar.title = dev ? dev[0] : "Устройство не указано — можно выбрать в настройках клиента";
   if (!row.renaming) row.name.textContent = c.name;
   row.trial.hidden = !c.trial;
   row.stale.hidden = !c.stale;
@@ -319,6 +341,7 @@ function inGroup(c, g, now) {
 function matches(c) {
   if (lastData && !inGroup(c, tab, lastData.now)) return false;
   if (serverFilter && servers.length > 1 && c.node !== serverFilter) return false;
+  if (deviceFilter && deviceGroup(c.device) !== deviceFilter) return false;
   if (!filter) return true;
   return c.name.toLowerCase().includes(filter) || c.ip.includes(filter) ||
          (c.note || "").toLowerCase().includes(filter) || (c.email || "").toLowerCase().includes(filter);
@@ -562,7 +585,7 @@ $("#form-create").addEventListener("submit", async (e) => {
     const { id } = await api("POST", "/api/clients", {
       name: f.name.value, expires: f.expires.value, node, via,
       limit_gb: f.limit_gb.value, limit_period: f.limit_period.value,
-      trial: f.trial.checked, note: f.note.value, email: f.email.value,
+      trial: f.trial.checked, note: f.note.value, email: f.email.value, device: f.device.value,
     });
     $("#dlg-create").close();
     toast("Клиент создан");
@@ -679,6 +702,7 @@ function openLimits(id) {
   f.limit_period.value = c.limit_bytes ? c.limit_period : "month";
   f.note.value = c.note || "";
   f.email.value = c.email || "";
+  f.device.value = c.device || "";
   f.config_name.value = c.config_name || "";
   f.config_name.placeholder = c.name;
   updateFname(f);
@@ -697,6 +721,7 @@ $("#form-limits").addEventListener("submit", async (e) => {
       expires: f.expires.value, limit_gb: f.limit_gb.value,
       limit_period: f.limit_period.value, reset_usage: f.reset_usage.checked,
       trial: f.trial.checked, note: f.note.value, email: f.email.value, config_name: f.config_name.value,
+      device: f.device.value,
       ...(f.node.value && f.node.value !== f.dataset.node ? { node: f.node.value } : {}),
     });
     $("#dlg-limits").close();
@@ -751,6 +776,7 @@ $("#btn-extend-all").addEventListener("click", () => {
   const scope = [];
   if (tab !== "all") scope.push(`вкладка «${$(`#tabs button[data-tab="${tab}"]`).firstChild.textContent.trim()}»`);
   if (serverFilter && servers.length > 1) scope.push(`сервер «${(servers.find((s) => s.id === serverFilter) || {}).name}»`);
+  if (deviceFilter) scope.push(`устройства «${$("#device-filter").selectedOptions[0].textContent}»`);
   if (filter) scope.push(`поиск «${filter}»`);
   $("#extend-text").textContent = `Клиентов со сроком в списке: ${list.length}` +
     (scope.length ? ` (${scope.join(", ")})` : " — все") + ".";
@@ -906,6 +932,12 @@ $("#sort").addEventListener("change", (e) => {
 $("#server-filter").addEventListener("change", (e) => {
   serverFilter = e.target.value;
   try { localStorage.setItem("server", serverFilter); } catch {}
+  if (lastData) render(lastData);
+});
+$("#device-filter").value = deviceFilter;
+$("#device-filter").addEventListener("change", (e) => {
+  deviceFilter = e.target.value;
+  try { localStorage.setItem("device", deviceFilter); } catch {}
   if (lastData) render(lastData);
 });
 $("#search").addEventListener("input", (e) => {
