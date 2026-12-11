@@ -93,7 +93,9 @@ server {
 NGINX
 nginx -t
 systemctl enable -q nginx
-systemctl reload nginx 2>/dev/null || systemctl restart nginx
+# Только что поставленный nginx — перезапуск: при reload он не отпускает порт 80 удалённого
+# сайта по умолчанию, и certbot не смог бы продлить сертификат.
+if [[ -f $MARK ]]; then systemctl restart nginx; else systemctl reload nginx 2>/dev/null || systemctl restart nginx; fi
 
 if [[ -d /etc/letsencrypt ]]; then
   mkdir -p "$(dirname "$HOOK")"
