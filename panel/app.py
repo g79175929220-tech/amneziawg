@@ -48,6 +48,33 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict"
 if os.path.exists(PANEL_FILE):
     app.secret_key = load_panel()["secret_key"]
 
+
+def _trusted_proxies():
+    """Панель отдельно от VPN: вход снаружи идёт через nginx на основном сервере
+    (panel-proxy.sh), запросы приходят с его адреса в туннеле. Только ему верим
+    X-Forwarded-For — иначе ограничение попыток входа считало бы всех одним адресом."""
+    try:
+        st = awg.load()
+        if awg.remote(st):
+            return {st["server"]["address"].split("/")[0]}
+    except Exception:  # noqa: BLE001
+        pass
+    return set()
+
+
+def _with_proxy_fix(wsgi, trusted):
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    fixed = ProxyFix(wsgi, x_for=1, x_proto=1)
+
+    def handler(environ, start_response):
+        return (fixed if environ.get("REMOTE_ADDR") in trusted else wsgi)(environ, start_response)
+    return handler
+
+
+_TRUSTED = _trusted_proxies()
+if _TRUSTED:
+    app.wsgi_app = _with_proxy_fix(app.wsgi_app, _TRUSTED)
+
 _failed = {}
 
 

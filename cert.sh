@@ -111,8 +111,9 @@ ln -sfn "$LIVE/privkey.pem" "$PANEL_DIR/tls.key"
 mkdir -p "$(dirname "$HOOK")"
 cat > "$HOOK" <<'EOF'
 #!/bin/sh
-# Перезапуск панели после продления сертификата Let's Encrypt.
-systemctl restart awg-panel
+# Перезапуск панели после продления сертификата Let's Encrypt (только если она работает
+# здесь: после переноса панели на другую машину остановленную не запускаем).
+systemctl try-restart awg-panel
 EOF
 chmod 755 "$HOOK"
 systemctl enable --now certbot.timer >/dev/null 2>&1 || true
