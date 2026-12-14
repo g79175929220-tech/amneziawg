@@ -313,7 +313,12 @@ def event_text(state, ev):
 
 # ------------------------------------------------------------------ расписание
 
-_tunnel = {}        # id сервера -> {"fails": n, "down": bool}
+_tunnel = {}        # id сервера -> {"fails": n, "since": время первой неудачи, "down": bool}
+# Сервер по SSH (дополнительный или основной в режиме «панель отдельно») опрашивается заново
+# только через nodes.RETRY = 30 с, и один зависший запрос давал две неудачные проверки подряд —
+# тревогу и «снова работает» через минуту. Тревога — если он молчит столько секунд подряд
+# (это три попытки связаться).
+NODE_ALERT_AFTER = 75
 
 
 def tick(events, down=(), log=print):
@@ -328,20 +333,34 @@ def tick(events, down=(), log=print):
     if tg_on and cfg["alerts"]:
         for ev in events:
             _safe(lambda: send(event_text(state, ev), cfg), log)
-        # Тревога после двух неудачных проверок подряд (~30 с), чтобы не шуметь.
+        # Свой туннель — тревога после двух неудачных проверок подряд (~30 с), чтобы не шуметь;
+        # сервер по SSH — если не отвечает дольше NODE_ALERT_AFTER.
+        now = time.monotonic()
         srvs = [(awg.LOCAL, state["server"])] + [(n["id"], n) for n in state.get("nodes", [])]
         for nid, srv in srvs:
-            t = _tunnel.setdefault(nid, {"fails": 0, "down": False})
+            t = _tunnel.setdefault(nid, {"fails": 0, "since": 0, "down": False})
             up = nid not in down
-            t["fails"] = 0 if up else t["fails"] + 1
+            by_ssh = nid != awg.LOCAL or awg.remote(state)
             title = f"{awg.server_name(state, nid)} · {srv['endpoint']}:{srv['port']}"
-            if t["fails"] >= 2 and not t["down"]:
+            if up:
+                if t["fails"] and not t["down"] and by_ssh:
+                    log(f"{title}: не отвечал {int(now - t['since'])} с, тревогу не отправляли")
+                t["fails"] = 0
+            else:
+                if not t["fails"]:
+                    t["since"] = now
+                t["fails"] += 1
+            long_enough = now - t["since"] >= NODE_ALERT_AFTER if by_ssh else True
+            if t["fails"] >= 2 and long_enough and not t["down"]:
                 t["down"] = True
-                err = "" if nid == awg.LOCAL and not awg.remote(state) else f"\n<i>{_h(_node_error(nid))}</i>"
+                err = f"\n<i>{_h(_node_error(nid))}</i>" if by_ssh else ""
+                lost = int(now - t["since"])
+                log(f"{title}: не отвечает {lost} с — тревога")
                 _safe(lambda: send(f"🔴 <b>Сервер не отвечает</b>: {_h(title)}\n"
                                    f"Его клиенты не могут подключиться.{err}", cfg), log)
             elif up and t["down"]:
                 t["down"] = False
+                log(f"{title}: снова отвечает")
                 _safe(lambda: send(f"🟢 Сервер снова работает: {_h(title)}", cfg), log)
 
     if tg_on and cfg["alerts"]:
