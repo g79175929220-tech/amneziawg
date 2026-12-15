@@ -774,6 +774,7 @@ def _settings():
                 if awg.remote(state) and request.form.get("ssh", "").strip():
                     nodes.parse_host(request.form["ssh"])       # ValueError — понятный текст
                     if request.form["ssh"].strip() != s["ssh"]:
+                        nodes.ensure_new(state, request.form["ssh"], skip=awg.LOCAL)
                         nodes.forget(awg.LOCAL)
                     s["ssh"] = request.form["ssh"].strip()
                 s["dns"] = request.form["dns"].strip()
@@ -1133,7 +1134,7 @@ def _check_loop():
             events, down = awg.check()
         except Exception as e:  # noqa: BLE001
             app.logger.warning("Проверка трафика и сроков клиентов: %s", e)
-            events, down = [], (awg.LOCAL,)
+            events, down = [], None     # нет данных: состояние серверов в тревогах не менять
         try:
             # Уведомления в Telegram, ночная резервная копия, утренняя сводка.
             jobs.tick(events, down, log=app.logger.warning)

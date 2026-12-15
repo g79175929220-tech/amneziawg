@@ -4,9 +4,10 @@
 # VPN-сервер (там, где panel-proxy.sh). Сама панель о своём отключении сообщить не может.
 #
 #   printf '%s\n%s\n' ТОКЕН_БОТА CHAT_ID | sudo bash panel-watch.sh https://127.0.0.1:8443/login
+#   sudo bash panel-watch.sh               — обновить скрипт, токен и чат прежние
 #   sudo bash panel-watch.sh --remove
 # Токен и чат — те же, что в панели (Настройки → Telegram); читаются из stdin, чтобы не
-# попадать в историю команд и список процессов.
+# попадать в историю команд и список процессов (curl получает адрес с токеном тоже из stdin).
 #
 # Проверка (её запускает таймер): panel-watch.sh check
 set -euo pipefail
@@ -19,7 +20,8 @@ FAILS=${PANEL_WATCH_FAILS:-10}   # подряд неудачных провер�
 
 send() {
   if [[ -n "${PANEL_WATCH_DRY:-}" ]]; then echo "[сообщение] $1"; return 0; fi
-  curl -fsS -m 20 -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" \
+  printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN" |
+    curl -fsS -m 20 -o /dev/null -K - \
     --data-urlencode "chat_id=$CHAT" --data-urlencode "parse_mode=HTML" \
     --data-urlencode "text=$1"
 }
@@ -31,9 +33,10 @@ check() {
   mkdir -p "$STATE"
   local fails=0 down=0 since=0
   [[ -f $STATE/state ]] && . "$STATE/state"
-  local code
-  code=$(curl -sk -m 15 -o /dev/null -w '%{http_code}' -H "Host: ${HOST:-localhost}" "$URL" || true)
-  if [[ "$code" =~ ^(200|302)$ ]]; then
+  local code ok=0
+  # Ответ считается, только если запрос завершился целиком (curl без ошибки).
+  code=$(curl -sk -m 15 -o /dev/null -w '%{http_code}' -H "Host: ${HOST:-localhost}" "$URL") && ok=1 || true
+  if (( ok )) && [[ "$code" =~ ^(200|302)$ ]]; then
     if (( down )); then
       send "🟢 <b>Панель снова отвечает</b> (${HOST:-$URL}). Не отвечала $(mins $(( $(date +%s) - since )))." || return 0
     fi
@@ -71,17 +74,22 @@ if [[ "${1:-}" == "--remove" ]]; then
   exit 0
 fi
 
-URL=${1:-https://127.0.0.1:8443/login}
+TOKEN="" CHAT=""
+if [[ ! -t 0 ]]; then read -r TOKEN || true; read -r CHAT || true; fi
+if [[ -z $TOKEN && -f $CONF ]]; then            # обновление: токен и чат — из прежней настройки
+  OLD_URL=$(. "$CONF"; echo "$URL"); TOKEN=$(. "$CONF"; echo "$TOKEN"); CHAT=$(. "$CONF"; echo "$CHAT")
+fi
+URL=${1:-${OLD_URL:-https://127.0.0.1:8443/login}}
 [[ "$URL" =~ ^https?:// ]] || { echo "Укажите адрес панели, например https://127.0.0.1:8443/login"; exit 1; }
-read -r TOKEN || true
-read -r CHAT || true
 [[ "$TOKEN" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{20,}$ ]] || { echo "Токен бота не прочитан из stdin (первая строка)"; exit 1; }
 [[ "$CHAT" =~ ^-?[0-9]+$|^@[A-Za-z0-9_]+$ ]] || { echo "chat_id не прочитан из stdin (вторая строка)"; exit 1; }
 # Домен сертификата панели — для заголовка Host и текста сообщений.
 HOST=$(openssl x509 -in /etc/awg-panel/tls.crt -noout -subject 2>/dev/null | sed -n 's/.*CN *= *//p' || true)
 
 umask 077
-printf 'URL=%q\nTOKEN=%q\nCHAT=%q\nHOST=%q\n' "$URL" "$TOKEN" "$CHAT" "$HOST" > "$CONF"
+tmp=$(mktemp "$CONF.XXXXXX")
+printf 'URL=%q\nTOKEN=%q\nCHAT=%q\nHOST=%q\n' "$URL" "$TOKEN" "$CHAT" "$HOST" > "$tmp"
+chmod 600 "$tmp"; chown root:root "$tmp"; mv -f "$tmp" "$CONF"
 install -m 755 "$0" "$BIN"
 cat > /etc/systemd/system/awg-panel-watch.service <<UNIT
 [Unit]

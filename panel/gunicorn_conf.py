@@ -54,3 +54,23 @@ def ssl_context(conf, default_ssl_context_factory):
 
 workers = 1          # один процесс: фоновый поток учёта трафика должен быть один
 threads = 16
+
+
+# Журнал запросов без одноразовых ссылок на конфиги (/s/<код>): пока ссылка не погашена,
+# по ней можно скачать конфиг клиента.
+import re                                   # noqa: E402
+from gunicorn.glogging import Logger        # noqa: E402
+
+_SHARE = re.compile(r"/s/[^\s?/\"]+")
+
+
+class _NoShareLogger(Logger):
+    def atoms(self, resp, req, environ, request_time):
+        atoms = super().atoms(resp, req, environ, request_time)
+        for k in ("r", "U", "{raw_uri}e"):
+            if isinstance(atoms.get(k), str):
+                atoms[k] = _SHARE.sub("/s/***", atoms[k])
+        return atoms
+
+
+logger_class = _NoShareLogger

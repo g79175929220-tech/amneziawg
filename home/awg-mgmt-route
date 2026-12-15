@@ -17,25 +17,49 @@ fresh() {
   [[ -n "$t" && "$t" -gt 0 && $(( $(date +%s) - t )) -lt 200 ]]
 }
 
-nets=$(grep -oE '^[0-9./]+' "$LIST")
+route_dev() { ip -o route show "$1" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'; }
+
+# Адреса серверов самих туннелей в эти маршруты попасть не должны: туннель пошёл бы сам
+# через себя и оборвался.
+eps=$(for i in "$MAIN" "$SPARE"; do awg show "$i" endpoints 2>/dev/null | awk '{sub(/:[0-9]+$/,"",$2); print $2}'; done)
+nets=$(grep -oE '^[0-9./]+' "$LIST" | python3 -c '
+import ipaddress, sys
+eps = [ipaddress.ip_address(e) for e in sys.argv[1:] if e.count(".") == 3]
+for line in sys.stdin:
+    try:
+        net = ipaddress.ip_network(line.strip(), strict=False)
+    except ValueError:
+        continue
+    bad = [str(e) for e in eps if e in net]
+    if bad:
+        print("skip", net, *bad)
+    else:
+        print(net)
+' $eps)
+for s in $(echo "$nets" | awk '$1=="skip"{print $2"("$3")"}'); do
+  logger -t awg-mgmt-route "пропускаю $s: в нём адрес сервера служебного туннеля"
+done
+nets=$(echo "$nets" | awk '$1!="skip"')
 [[ -n "$nets" ]] || exit 0
 first=$(echo "$nets" | head -1)
-cur=$(ip -o route show "$first" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+cur=$(route_dev "$first")
 
 if fresh "$MAIN"; then dev=$MAIN
 elif fresh "$SPARE"; then dev=$SPARE
-elif [[ -n "$cur" ]]; then dev=$cur          # оба молчат — ничего не трогаем
-elif ip link show "$MAIN" >/dev/null 2>&1; then dev=$MAIN
-else exit 0
+elif [[ -z "$cur" ]] && ip link show "$MAIN" >/dev/null 2>&1; then dev=$MAIN   # первый запуск
+else exit 0                                  # оба молчат — маршруты не трогаем
 fi
 ip link show "$dev" >/dev/null 2>&1 || exit 0
 
-changed=0
+changed=0 failed=0
 for n in $nets; do
-  now=$(ip -o route show "$n" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
-  if [[ "$now" != "$dev" ]]; then
-    ip route replace "$n" dev "$dev" && changed=1
+  if [[ "$(route_dev "$n")" != "$dev" ]]; then
+    if ip route replace "$n" dev "$dev"; then changed=1; else failed=1; fi
   fi
 done
 [[ $changed == 1 && -n "$cur" && "$cur" != "$dev" ]] && logger -t awg-mgmt-route "служебные маршруты: $cur → $dev"
+if [[ $failed == 1 ]]; then
+  logger -t awg-mgmt-route "не удалось направить часть адресов через $dev"
+  exit 1
+fi
 exit 0

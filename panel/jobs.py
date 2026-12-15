@@ -323,7 +323,8 @@ NODE_ALERT_AFTER = 75
 
 def tick(events, down=(), log=print):
     """Вызывается фоновым потоком панели после awg.check() (раз в 15 секунд).
-    down — серверы, которые не ответили (awg.LOCAL — этот)."""
+    down — серверы, которые не ответили (awg.LOCAL — этот); None — проверка не удалась,
+    о серверах ничего не известно."""
     if isinstance(down, bool):                  # старый вызов: tick(events, tunnel_up)
         down = () if down else (awg.LOCAL,)
     state = awg.load()
@@ -337,13 +338,13 @@ def tick(events, down=(), log=print):
         # сервер по SSH — если не отвечает дольше NODE_ALERT_AFTER.
         now = time.monotonic()
         srvs = [(awg.LOCAL, state["server"])] + [(n["id"], n) for n in state.get("nodes", [])]
-        for nid, srv in srvs:
+        for nid, srv in (srvs if down is not None else ()):
             t = _tunnel.setdefault(nid, {"fails": 0, "since": 0, "down": False})
             up = nid not in down
             by_ssh = nid != awg.LOCAL or awg.remote(state)
             title = f"{awg.server_name(state, nid)} · {srv['endpoint']}:{srv['port']}"
             if up:
-                if t["fails"] and not t["down"] and by_ssh:
+                if t["fails"] and not t["down"] and by_ssh and now - t["since"] >= 15:
                     log(f"{title}: не отвечал {int(now - t['since'])} с, тревогу не отправляли")
                 t["fails"] = 0
             else:
@@ -351,17 +352,22 @@ def tick(events, down=(), log=print):
                     t["since"] = now
                 t["fails"] += 1
             long_enough = now - t["since"] >= NODE_ALERT_AFTER if by_ssh else True
+            # t["down"] — о чём уже сообщили. Меняется, только если Telegram принял сообщение:
+            # иначе через 15 с попробуем снова (и «снова работает» не придёт без «не отвечает»).
             if t["fails"] >= 2 and long_enough and not t["down"]:
-                t["down"] = True
-                err = f"\n<i>{_h(_node_error(nid))}</i>" if by_ssh else ""
                 lost = int(now - t["since"])
-                log(f"{title}: не отвечает {lost} с — тревога")
-                _safe(lambda: send(f"🔴 <b>Сервер не отвечает</b>: {_h(title)}\n"
-                                   f"Его клиенты не могут подключиться.{err}", cfg), log)
+                if by_ssh:
+                    what = ("Панель не может связаться с ним по SSH: если сервер недоступен "
+                            f"целиком, его клиенты не могут подключиться.\n<i>{_h(_node_error(nid))}</i>")
+                else:
+                    what = "Его клиенты не могут подключиться."
+                if _safe(lambda: send(f"🔴 <b>Сервер не отвечает</b>: {_h(title)}\n{what}", cfg), log):
+                    t["down"] = True
+                    log(f"{title}: не отвечает {lost} с — тревога отправлена")
             elif up and t["down"]:
-                t["down"] = False
-                log(f"{title}: снова отвечает")
-                _safe(lambda: send(f"🟢 Сервер снова работает: {_h(title)}", cfg), log)
+                if _safe(lambda: send(f"🟢 Сервер снова работает: {_h(title)}", cfg), log):
+                    t["down"] = False
+                    log(f"{title}: снова отвечает")
 
     if tg_on and cfg["alerts"]:
         _quota_alerts(state, cfg, log)

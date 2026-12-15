@@ -30,13 +30,13 @@ MARK=/etc/nginx/.installed-by-awg-panel-proxy
 
 if [[ $REMOVE == 1 ]]; then
   rm -f "$CONF" "$HOOK"
-  if [[ -f $MARK ]]; then
-    systemctl disable --now nginx >/dev/null 2>&1 || true
-    log "nginx остановлен (его ставил этот скрипт; удалить: apt-get purge nginx)"
-  elif systemctl is-active -q nginx; then
+  # nginx не останавливаем: на нём могли появиться и другие сайты.
+  if systemctl is-active -q nginx; then
     nginx -t && systemctl reload nginx
   fi
   log "Вход в панель через этот сервер убран"
+  [[ -f $MARK ]] && log "nginx ставил этот скрипт. Если на нём нет других сайтов и он не нужен:" \
+    "systemctl disable --now nginx; apt-get purge nginx; rm $MARK"
   exit 0
 fi
 
@@ -47,13 +47,19 @@ timeout 5 bash -c "</dev/tcp/${TARGET%:*}/${TARGET#*:}" 2>/dev/null \
 if ss -Htlnp "sport = :$PORT" | grep -q . && ! ss -Htlnp "sport = :$PORT" | grep -q nginx; then
   die "Порт $PORT/tcp занят: $(ss -Htlnp "sport = :$PORT" | head -1)"
 fi
+# Порт занят nginx — только если это наш же вход, а не другой сайт.
+others=$(grep -rlsE "^[[:space:]]*listen[[:space:]]+([^[:space:];]*:)?$PORT([[:space:];]|$)" \
+           /etc/nginx/conf.d /etc/nginx/sites-enabled 2>/dev/null | grep -vxF "$CONF" || true)
+[[ -z $others ]] || die "Порт $PORT уже занят другим сайтом nginx: $others"
 
+FRESH=0
 if ! command -v nginx >/dev/null; then
   log "Установка nginx"
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends nginx >/dev/null
   touch "$MARK"
+  FRESH=1
   # Сайт по умолчанию занимает порт 80, а он нужен certbot для продления сертификата.
   rm -f /etc/nginx/sites-enabled/default
 fi
@@ -69,6 +75,13 @@ fi
 
 cat > "$CONF" <<NGINX
 # Управляется panel-proxy.sh: вход в панель AmneziaWG, которая стоит на $TARGET.
+# В журнал — без одноразовых ссылок на конфиги (/s/<код>): по ним скачивают конфиг.
+map \$request_uri \$awg_panel_uri {
+    ~^/s/   "/s/***";
+    default \$uri;
+}
+log_format awg_panel '\$remote_addr [\$time_local] "\$request_method \$awg_panel_uri" \$status \$body_bytes_sent';
+
 server {
     listen $PORT ssl;
     listen [::]:$PORT ssl;
@@ -76,6 +89,7 @@ server {
     ssl_certificate     $CRT;
     ssl_certificate_key $KEY;
     ssl_protocols TLSv1.2 TLSv1.3;
+    access_log /var/log/nginx/access.log awg_panel;
     client_max_body_size 50m;          # загрузка резервной копии в панель
     # Браузер, пришедший по http на https-порт, — на https.
     error_page 497 =301 https://\$host:\$server_port\$request_uri;
@@ -95,7 +109,7 @@ nginx -t
 systemctl enable -q nginx
 # Только что поставленный nginx — перезапуск: при reload он не отпускает порт 80 удалённого
 # сайта по умолчанию, и certbot не смог бы продлить сертификат.
-if [[ -f $MARK ]]; then systemctl restart nginx; else systemctl reload nginx 2>/dev/null || systemctl restart nginx; fi
+if [[ $FRESH == 1 ]]; then systemctl restart nginx; else systemctl reload nginx 2>/dev/null || systemctl restart nginx; fi
 
 if [[ -d /etc/letsencrypt ]]; then
   mkdir -p "$(dirname "$HOOK")"

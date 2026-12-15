@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -230,15 +231,57 @@ def _free_subnet(state, taken_nets):
     raise RuntimeError("Нет свободной подсети")
 
 
+def _addrs(host):
+    """IPv4-адреса хоста (домен разрешается через DNS)."""
+    host = host.split("@")[-1]
+    try:
+        return {ai[4][0] for ai in socket.getaddrinfo(host, None, socket.AF_INET)} | {host}
+    except OSError:
+        return {host}
+
+
+def _known_addrs(srv):
+    out = set()
+    if srv.get("ssh"):
+        try:
+            out |= _addrs(parse_host(srv["ssh"])[0])
+        except ValueError:
+            pass
+    if srv.get("endpoint"):
+        out |= _addrs(srv["endpoint"])
+    return out
+
+
+def _iface_key(addr):
+    """Открытый ключ интерфейса AmneziaWG на сервере (первая строка awg show dump) или ""."""
+    try:
+        first = call({"ssh": addr}, "dump", timeout=10).splitlines()[0].split("\t")
+        return first[1] if len(first) >= 4 else ""
+    except Exception:  # noqa: BLE001 — интерфейс ещё не поднят и т.п.
+        return ""
+
+
+def ensure_new(state, addr, skip=None, inf=None, key=""):
+    """ValueError, если по адресу addr — сервер, который уже есть в панели (основной или
+    дополнительный). Повторное добавление выдало бы ему второй конфиг: новый ключ, другую
+    подсеть и ни одного клиента — его клиенты и служебный туннель отключились бы."""
+    mine = _addrs(parse_host(addr)[0])
+    if inf and inf.get("public_ip"):
+        mine.add(inf["public_ip"])
+    for nid, srv in [(awg.LOCAL, state["server"])] + [(n["id"], n) for n in state.get("nodes", [])]:
+        if nid == skip:
+            continue
+        if mine & _known_addrs(srv) or (key and key == srv.get("public_key")):
+            raise ValueError(f"Это сервер «{awg.server_name(state, nid)}» — он уже есть в панели")
+
+
 def add_node(name, addr, endpoint=""):
     name = name.strip()[:40] or addr
     parse_host(addr)
-    with awg._lock:
-        state = awg.load()
-        host = parse_host(addr)[0].split("@")[1]
-        if any(parse_host(n["ssh"])[0].split("@")[1] == host for n in state.get("nodes", [])):
-            raise ValueError(f"Сервер {host} уже добавлен")
+    host = parse_host(addr)[0].split("@")[1]
+    ensure_new(awg.load(), addr)
     inf = info(addr)                        # по SSH, без блокировки панели
+    ensure_new(awg.load(), addr, inf=inf, key=_iface_key(addr))
     with awg._lock:
         state = awg.load()
         net = _free_subnet(state, inf.get("nets", []))
@@ -274,6 +317,8 @@ def update_node(nid, fields):
     with awg._lock:
         state = awg.load()
         node = awg.server_by_id(state, nid)
+        if fields.get("ssh") and fields["ssh"] != node.get("ssh"):
+            ensure_new(state, fields["ssh"], skip=nid)
         if any(k in fields and fields[k] != node.get(k) for k in ("endpoint", "port", "cascade")):
             awg.remember_issued(state)
         if fields.get("ssh") and fields["ssh"] != node.get("ssh"):
